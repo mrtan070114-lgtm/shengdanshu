@@ -1908,85 +1908,121 @@
       }
 
       /* =========================================================================
-       * Optional Crystalline Winter Celesta Music Box (Web Audio API)
+       * Custom Looping Background Music (HTML5 Audio + Web Audio API)
        * ========================================================================= */
-      let audioCtx = null, audioMaster = null, audioActive = false, audioTimer = null, audioDestination = null;
+      let audioCtx = null, audioMaster = null, audioActive = false, audioDestination = null;
+      let audioMediaSource = null, audioStopTimer = null, userPausedMusic = false, unlockBound = false;
+      const useWebAudioGraph = location.protocol !== 'file:';
+      const bgmAudio = new Audio('./bgm.m4a');
+      bgmAudio.loop = true;
+      bgmAudio.preload = 'auto';
+      bgmAudio.playsInline = true;
+      if (useWebAudioGraph) bgmAudio.crossOrigin = 'anonymous';
+
       function ensureAudio() {
+        if (!useWebAudioGraph) return;
         if (!audioCtx) {
           const AC = window.AudioContext || window.webkitAudioContext;
-          if (!AC) throw new Error('Web Audio unavailable');
+          if (!AC) return;
           audioCtx = new AC();
           audioDestination = audioCtx.createMediaStreamDestination();
           audioMaster = audioCtx.createGain();
           audioMaster.gain.value = 0.0001;
-
-          const delayL = audioCtx.createDelay(1.2), delayR = audioCtx.createDelay(1.2);
-          const fbL = audioCtx.createGain(), fbR = audioCtx.createGain();
-          const lp = audioCtx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2600;
-          delayL.delayTime.value = 0.38; delayR.delayTime.value = 0.56;
-          fbL.gain.value = 0.45; fbR.gain.value = 0.42;
-
+          audioMediaSource = audioCtx.createMediaElementSource(bgmAudio);
+          audioMediaSource.connect(audioMaster);
           audioMaster.connect(audioCtx.destination);
           audioMaster.connect(audioDestination);
-          audioMaster.connect(lp);
-          lp.connect(delayL); lp.connect(delayR);
-          delayL.connect(fbL); fbL.connect(delayR);
-          delayR.connect(fbR); fbR.connect(delayL);
-          const wet = audioCtx.createGain(); wet.gain.value = 0.42;
-          delayL.connect(wet); delayR.connect(wet); wet.connect(audioCtx.destination); wet.connect(audioDestination);
-
-          [196.0, 293.66, 369.99, 440.0].forEach((f, idx) => {
-            const osc = audioCtx.createOscillator(), g = audioCtx.createGain(), flt = audioCtx.createBiquadFilter();
-            osc.type = idx < 2 ? 'sine' : 'triangle'; osc.frequency.value = f;
-            flt.type = 'lowpass'; flt.frequency.value = 520;
-            g.gain.value = idx < 2 ? 0.032 : 0.014;
-            osc.connect(flt); flt.connect(g); g.connect(audioMaster); osc.start();
-          });
         }
       }
-      function startMusicBox() {
-        ensureAudio();
-        if (audioCtx.state === 'suspended') audioCtx.resume();
-        audioMaster.gain.cancelScheduledValues(audioCtx.currentTime);
-        audioMaster.gain.setTargetAtTime(0.42, audioCtx.currentTime, 0.7);
-        audioActive = true;
-        btnAudio.classList.add('active');
-        btnAudio.setAttribute('aria-pressed', 'true');
 
-        const scale = [392.00, 440.00, 493.88, 587.33, 659.25, 739.99, 783.99, 880.00, 987.77, 1174.66];
-        const melody = [3, 4, 3, 2, 3, 4, 3, 2, 7, 7, 5, 6, 6, 3, 4, 4, 6, 5, 4, 3, 4, 3, 2];
-        let step = 0;
-        const playBell = () => {
-          if (!audioActive) return;
-          const now = audioCtx.currentTime;
-          const freq = scale[melody[step % melody.length]];
-          step++;
-          const osc = audioCtx.createOscillator(), overtone = audioCtx.createOscillator();
-          const g = audioCtx.createGain(), og = audioCtx.createGain();
-          osc.type = 'sine'; overtone.type = 'sine';
-          osc.frequency.value = freq; overtone.frequency.value = freq * 3.0;
-          og.gain.value = 0.07;
-          osc.connect(g); overtone.connect(og); og.connect(g); g.connect(audioMaster);
-          g.gain.setValueAtTime(0.0001, now);
-          g.gain.exponentialRampToValueAtTime(0.088, now + 0.024);
-          g.gain.exponentialRampToValueAtTime(0.0001, now + 2.9);
-          osc.start(now); overtone.start(now);
-          osc.stop(now + 3.1); overtone.stop(now + 3.1);
-          audioTimer = setTimeout(playBell, 680 + Math.random() * 320);
+      function syncAudioButtonUI() {
+        btnAudio.classList.toggle('active', audioActive);
+        btnAudio.setAttribute('aria-pressed', String(audioActive));
+      }
+
+      function bindAutoplayUnlock() {
+        if (unlockBound || userPausedMusic || audioActive) return;
+        unlockBound = true;
+        const unlock = (event) => {
+          cleanup();
+          if (userPausedMusic || audioActive) return;
+          if (event && event.target && btnAudio.contains(event.target)) return;
+          startMusicBox({ silentOnBlock: true });
         };
-        clearTimeout(audioTimer);
-        playBell();
+        const cleanup = () => {
+          unlockBound = false;
+          window.removeEventListener('pointerdown', unlock, true);
+          window.removeEventListener('touchstart', unlock, true);
+          window.removeEventListener('keydown', unlock, true);
+        };
+        window.addEventListener('pointerdown', unlock, true);
+        window.addEventListener('touchstart', unlock, true);
+        window.addEventListener('keydown', unlock, true);
       }
-      function stopMusicBox() {
-        audioActive = false;
-        clearTimeout(audioTimer);
-        if (audioMaster && audioCtx) {
-          audioMaster.gain.cancelScheduledValues(audioCtx.currentTime);
-          audioMaster.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.35);
+
+      async function startMusicBox(opts = {}) {
+        const silentOnBlock = Boolean(opts.silentOnBlock);
+        clearTimeout(audioStopTimer);
+        bgmAudio.loop = true;
+        try {
+          ensureAudio();
+          if (audioCtx && audioCtx.state === 'suspended') {
+            await audioCtx.resume();
+          }
+          if (audioMaster && audioCtx) {
+            const now = audioCtx.currentTime;
+            audioMaster.gain.cancelScheduledValues(now);
+            audioMaster.gain.setValueAtTime(Math.max(0.0001, audioMaster.gain.value), now);
+            audioMaster.gain.setTargetAtTime(0.95, now, 0.22);
+          } else {
+            bgmAudio.volume = 0.95;
+          }
+          await bgmAudio.play();
+          audioActive = true;
+          userPausedMusic = false;
+          syncAudioButtonUI();
+          return true;
+        } catch (error) {
+          audioActive = false;
+          syncAudioButtonUI();
+          if (silentOnBlock) {
+            bindAutoplayUnlock();
+            return false;
+          }
+          showToast('音乐未能启动，请点击画面或重试');
+          return false;
         }
-        btnAudio.classList.remove('active');
-        btnAudio.setAttribute('aria-pressed', 'false');
       }
+
+      function stopMusicBox(manual = true) {
+        audioActive = false;
+        if (manual) userPausedMusic = true;
+        clearTimeout(audioStopTimer);
+        if (audioMaster && audioCtx) {
+          const now = audioCtx.currentTime;
+          audioMaster.gain.cancelScheduledValues(now);
+          audioMaster.gain.setTargetAtTime(0.0001, now, 0.12);
+          audioStopTimer = setTimeout(() => {
+            if (!audioActive) bgmAudio.pause();
+          }, 360);
+        } else {
+          bgmAudio.pause();
+        }
+        syncAudioButtonUI();
+      }
+
+      bgmAudio.addEventListener('ended', () => {
+        if (audioActive) {
+          bgmAudio.currentTime = 0;
+          bgmAudio.play().catch(() => {});
+        }
+      });
+
+      document.addEventListener('WeixinJSBridgeReady', () => {
+        if (!userPausedMusic && !audioActive && new URLSearchParams(window.location.search).get('audio') !== '0') {
+          startMusicBox({ silentOnBlock: true });
+        }
+      });
 
       /* =========================================================================
        * Runtime State & 3D Camera
@@ -2545,7 +2581,10 @@
         btnTitle.classList.toggle('active', !hidden);
         btnTitle.setAttribute('aria-pressed', String(!hidden));
       });
-      btnAudio.addEventListener('click', () => { try { if (audioActive) stopMusicBox(); else startMusicBox(); } catch (error) { showToast('音乐未能启动，请使用支持音频的浏览器重试'); } });
+      btnAudio.addEventListener('click', () => {
+        if (audioActive) stopMusicBox(true);
+        else startMusicBox({ silentOnBlock: false });
+      });
       btnOrbit.addEventListener('click', () => { autoOrbit = !autoOrbit; btnOrbit.classList.toggle('active', autoOrbit); btnOrbit.setAttribute('aria-pressed', String(autoOrbit)); });
 
       function togglePureMode() {
@@ -2628,11 +2667,11 @@
         btnRecord.disabled = true;
         try {
           ensureAudio();
-          if (audioCtx.state === 'suspended') await audioCtx.resume();
+          if (audioCtx && audioCtx.state === 'suspended') await audioCtx.resume();
           recordingCanvas.width = canvas.width; recordingCanvas.height = canvas.height;
           rebuildTitleLayer();
           recordingStream = recordingCanvas.captureStream(60);
-          audioDestination.stream.getAudioTracks().forEach(track => recordingStream.addTrack(track.clone()));
+          if (audioDestination) audioDestination.stream.getAudioTracks().forEach(track => recordingStream.addTrack(track.clone()));
           const mime = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/mp4', 'video/webm'].find(type => MediaRecorder.isTypeSupported(type));
           mediaRecorder = new MediaRecorder(recordingStream, { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: 18000000, audioBitsPerSecond: 192000 });
           recChunks = [];
@@ -3017,6 +3056,7 @@
       rebuildTitleLayer();
       if (qs.get('intro') !== '0') playEntrance();
       else finishEntrance();
+      if (qs.get('audio') !== '0') startMusicBox({ silentOnBlock: true });
       wakeControls();
       requestAnimationFrame(render);
     })();
